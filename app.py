@@ -1,35 +1,80 @@
-"""Приём заказов с сайта ЧО-ЧО ШАВЕРМА и отправка их на кухню в Telegram.
+"""ЧО-ЧО ШАВЕРМА: сайт, приём заказов и бот в одном приложении.
 
-Переменные окружения (Render → Environment):
-  BOT_TOKEN        токен от @BotFather
-  KITCHEN_CHAT_ID  id чата кухни, например -1001234567890
-  PUBLIC_URL       адрес сервиса, например https://chocho-bot.onrender.com (необязательно, для /start)
+Работает на любом хостинге с Python 3.10+ или Docker. Всё настраивается переменными
+окружения, см. README.md. Цены берутся из меню в index.html.
 """
 import html
 import logging
 import os
+import re
+import threading
 import time
+from pathlib import Path
 
 import requests
 from flask import Flask, jsonify, request
 
-from menu_data import ADDRESS, ING, PRICES
+BASE = Path(__file__).resolve().parent
+TEMPLATE = (BASE / "index.html").read_text(encoding="utf-8")
 
-TOKEN = os.environ.get("BOT_TOKEN", "")
-KITCHEN = os.environ.get("KITCHEN_CHAT_ID", "")
-PUBLIC_URL = os.environ.get("PUBLIC_URL", "")
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
+KITCHEN_CHAT_ID = os.environ.get("KITCHEN_CHAT_ID", "")
+PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
+ADDRESS = os.environ.get("ADDRESS") or "Санкт-Петербург, Новочеркасский проспект, 40"
+PHONE = os.environ.get("PHONE") or "+7 (966) 859-03-61"
+PHONE_TEL = "+" + re.sub(r"\D", "", PHONE)
+BOT_USERNAME = os.environ.get("BOT_USERNAME") or "YOUR_BOT_USERNAME"
+VK_URL = os.environ.get("VK_URL") or "#"
+WHATSAPP_URL = os.environ.get("WHATSAPP_URL") or "#"
+
+# Добавки конструктора: название и значение по умолчанию. Должны совпадать с const ING в index.html.
+ING = [("Огурцы", 1), ("Помидоры", 1), ("Капуста", 1), ("Морковь по-корейски", 1),
+       ("Халапеньо", 0), ("Соус", 1)]
 
 logging.basicConfig(level=logging.INFO)
+log = logging.getLogger("chocho")
+
+
+def load_prices(text):
+    """Читает позиции меню из index.html: ['Название','описание','цена'] или 'цена1 / цена2'."""
+    prices = {}
+    for name, price in re.findall(r"\['([^']+)','[^']*','(\d+(?: / \d+)?)'", text):
+        parts = [int(x) for x in price.split(" / ")]
+        if len(parts) == 2:
+            sizes = ("стандарт", "двойной") if name.startswith("Доннер") else ("стандарт", "XXL")
+            prices[name] = {sizes[0]: parts[0], sizes[1]: parts[1]}
+        else:
+            prices[name] = {"": parts[0]}
+    return prices
+
+
+PRICES = load_prices(TEMPLATE)
+log.info("Позиций в меню: %s", len(PRICES))
+
+PAGE = TEMPLATE
+for key, value in {"{{ADDRESS}}": ADDRESS, "{{PHONE}}": PHONE, "{{PHONE_TEL}}": PHONE_TEL,
+                   "{{BOT_USERNAME}}": BOT_USERNAME, "{{VK_URL}}": VK_URL,
+                   "{{WHATSAPP_URL}}": WHATSAPP_URL}.items():
+    PAGE = PAGE.replace(key, html.escape(value))
+
 app = Flask(__name__)
-_counter = int(time.time()) % 100000  # номер заказа; сбрасывается при перезапуске сервиса
+_counter = int(time.time()) % 100000  # номер заказа; сбрасывается при перезапуске
+_lock = threading.Lock()
 
 
 def tg(method, **params):
-    return requests.post(f"https://api.telegram.org/bot{TOKEN}/{method}", json=params, timeout=15)
+    return requests.post(f"https://api.telegram.org/bot{BOT_TOKEN}/{method}", json=params, timeout=15)
 
 
-if TOKEN and PUBLIC_URL:
-    tg("setWebhook", url=PUBLIC_URL.rstrip("/") + "/tg")
+def set_webhook():
+    if BOT_TOKEN and PUBLIC_URL:
+        try:
+            log.info("setWebhook: %s", tg("setWebhook", url=PUBLIC_URL + "/tg").text)
+        except requests.RequestException as exc:
+            log.error("setWebhook не выполнен: %s", exc)
+
+
+set_webhook()
 
 
 @app.after_request
@@ -41,6 +86,11 @@ def cors(resp):
 
 
 @app.get("/")
+def index():
+    return PAGE
+
+
+@app.get("/health")
 def health():
     return "ok"
 
@@ -49,9 +99,11 @@ def health():
 def telegram_update():
     msg = (request.get_json(silent=True) or {}).get("message", {})
     chat_id = msg.get("chat", {}).get("id")
-    if chat_id and msg.get("text", "").startswith("/start") and TOKEN:
-        tg("sendMessage", chat_id=chat_id,
-           text="Здравствуйте! Оформить заказ можно на сайте ЧО-ЧО ШАВЕРМА.")
+    if chat_id and msg.get("text", "").startswith("/start") and BOT_TOKEN:
+        try:
+            tg("sendMessage", chat_id=chat_id, text="Здравствуйте! Оформить заказ можно на сайте.")
+        except requests.RequestException as exc:
+            log.error("Ответ на /start не отправлен: %s", exc)
     return "ok"
 
 
@@ -61,15 +113,17 @@ def fmt(n):
 
 def card(order_id, mode, address, name, phone, comment, lines, total):
     e = html.escape
-    if mode == "delivery":
-        out = [f"<b>Заказ №{order_id}</b>", "<b>ДОСТАВКА</b>", f"Адрес доставки: {e(address)}", ""]
-    else:
-        out = [f"<b>Заказ №{order_id}</b>", "<b>Самовывоз</b>", f"Адрес ресторана: {e(ADDRESS)}", ""]
-    for title, size, qty, line_sum, mt in lines:
+    head = "<b>ДОСТАВКА</b>" if mode == "delivery" else "<b>Самовывоз</b>"
+    where = (f"Адрес доставки: {e(address)}" if mode == "delivery"
+             else f"Адрес ресторана: {e(ADDRESS)}")
+    out = [f"<b>Заказ №{order_id}</b>", head, where, ""]
+    for title, size, qty, line_sum, adds, removes in lines:
         t = e(title) + (f", {e(size)}" if size else "")
         out.append(f"• {t} × {qty} — {fmt(line_sum)}")
-        if mt:
-            out.append(f"   Добавки: {e(mt)}")
+        if adds:
+            out.append("   + " + e(", ".join(adds)))
+        if removes:
+            out.append("   − без: " + e(", ".join(removes)))
     out += ["", f"<b>Итого: {fmt(total)}</b>", "",
             f"Имя: {e(name)}", f"Телефон: {e(phone)}", f"Комментарий: {e(comment) or '—'}"]
     return "\n".join(out)
@@ -105,19 +159,30 @@ def order():
             return jsonify(ok=False, error="Неверные добавки."), 400
         line_sum = PRICES[title][size] * qty
         total += line_sum
-        mt = ", ".join(f"{ING[k][0]} ×{v}" for k, v in enumerate(mods) if v != ING[k][1]) if mods else ""
-        lines.append((title, size, qty, line_sum, mt))
+        adds = [f"{ING[k][0]} ×{v}" for k, v in enumerate(mods) if v > ING[k][1]] if mods else []
+        removes = [ING[k][0] for k, v in enumerate(mods) if v < ING[k][1]] if mods else []
+        lines.append((title, size, qty, line_sum, adds, removes))
     if not lines:
         return jsonify(ok=False, error="Корзина пуста."), 400
 
-    _counter += 1
-    order_id = str(_counter)
+    with _lock:
+        _counter += 1
+        order_id = str(_counter)
     text = card(order_id, mode, address, name, phone, comment, lines, total)
-    if TOKEN and KITCHEN:
-        r = tg("sendMessage", chat_id=int(KITCHEN), text=text, parse_mode="HTML")
+
+    if BOT_TOKEN and KITCHEN_CHAT_ID:
+        try:
+            r = tg("sendMessage", chat_id=KITCHEN_CHAT_ID, text=text, parse_mode="HTML")
+        except requests.RequestException as exc:
+            log.error("Telegram недоступен: %s", exc)
+            return jsonify(ok=False, error="Не удалось отправить заказ. Позвоните нам."), 502
         if not r.ok:
-            logging.error("Telegram: %s", r.text)
+            log.error("Telegram отклонил заказ %s: %s", order_id, r.text)
             return jsonify(ok=False, error="Не удалось отправить заказ. Позвоните нам."), 502
     else:
-        logging.warning("BOT_TOKEN или KITCHEN_CHAT_ID не задан: заказ %s не отправлен", order_id)
+        log.warning("BOT_TOKEN или KITCHEN_CHAT_ID не задан: заказ %s не отправлен", order_id)
     return jsonify(ok=True, id=order_id, total=total)
+
+
+if __name__ == "__main__":
+    app.run(port=int(os.environ.get("PORT", 8000)))
