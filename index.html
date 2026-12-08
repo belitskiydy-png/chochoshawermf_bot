@@ -443,7 +443,7 @@ function refreshSheet(){
 sheet.addEventListener('click', e => {
   const t = e.target;
   if (t.closest('[data-close]')) return closeSheet();
-  if (t.dataset.k !== undefined) { const k = +t.dataset.k; cur.mods[k] = Math.min(2, Math.max(0, cur.mods[k] + +t.dataset.d)); return refreshSheet(); }
+  if (t.dataset.k !== undefined) { const k = +t.dataset.k; cur.mods[k] = Math.min(10, Math.max(0, cur.mods[k] + +t.dataset.d)); return refreshSheet(); }
   if (t.dataset.q !== undefined) { cur.qty = Math.min(20, Math.max(1, cur.qty + +t.dataset.q)); return refreshSheet(); }
   if (t.closest('[data-add]')) {
     const it = MENU[cur.s].items[cur.n];
