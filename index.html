@@ -277,7 +277,11 @@ img{max-width:100%}
   </fieldset>
   <p class="info" id="pickupInfo">Заберёте заказ по адресу: {{ADDRESS}}.</p>
   <div id="addrWrap" hidden>
-    <label class="field">Адрес доставки<input id="addr" autocomplete="street-address" placeholder="Улица, дом, корпус, квартира, подъезд"></label>
+    <label class="field">Улица<input id="addrStreet" autocomplete="address-line1" placeholder="Например: Новочеркасский проспект"></label>
+    <label class="field">Дом<input id="addrHouse" placeholder="Например: 12"></label>
+    <label class="field">Корпус <span style="font-weight:400;color:var(--muted)">(необязательно)</span><input id="addrBuilding" placeholder="Например: 2"></label>
+    <label class="field">Квартира <span style="font-weight:400;color:var(--muted)">(необязательно)</span><input id="addrApartment" placeholder="Номер квартиры"></label>
+    <label class="field">Подъезд <span style="font-weight:400;color:var(--muted)">(необязательно)</span><input id="addrEntrance" placeholder="Номер подъезда"></label>
   </div>
   <label class="field">Ваше имя<input id="name" autocomplete="name"></label>
   <label class="field">Телефон<input id="phone" type="tel" autocomplete="tel" placeholder="+7 (900) 000-00-00"></label>
@@ -501,12 +505,22 @@ document.getElementById('checkout').addEventListener('click', async () => {
   const ful = document.querySelector('input[name=ful]:checked').value;
   const name = document.getElementById('name').value.trim();
   const phone = document.getElementById('phone').value.trim();
-  const addr = document.getElementById('addr').value.trim();
+  const street = document.getElementById('addrStreet').value.trim();
+  const house = document.getElementById('addrHouse').value.trim();
+  const building = document.getElementById('addrBuilding').value.trim();
+  const apartment = document.getElementById('addrApartment').value.trim();
+  const entrance = document.getElementById('addrEntrance').value.trim();
+  const addr = ful === 'delivery'
+    ? [street, 'дом ' + house, building && 'корпус ' + building,
+       apartment && 'кв. ' + apartment, entrance && 'подъезд ' + entrance]
+        .filter(Boolean).join(', ')
+    : '';
   const note = document.getElementById('note').value.trim();
   if (!cart.length) return say('Добавьте блюда в корзину.');
   if (!name) return say('Укажите имя.');
   if (phone.replace(/\D/g,'').length < 10) return say('Укажите телефон.');
-  if (ful==='delivery' && !addr) return say('Укажите адрес доставки.');
+  if (ful==='delivery' && !street) return say('Укажите улицу.');
+  if (ful==='delivery' && !house) return say('Укажите номер дома.');
   const btn = document.getElementById('checkout');
   const label = btn.textContent;
   btn.disabled = true; btn.textContent = 'Отправляем заказ…';
