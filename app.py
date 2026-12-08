@@ -18,7 +18,7 @@ BASE = Path(__file__).resolve().parent
 TEMPLATE = (BASE / "index.html").read_text(encoding="utf-8")
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
-KITCHEN_CHAT_ID = os.environ.get("KITCHEN_CHAT_ID", "")
+CHAT_ID = os.environ.get("CHAT_ID", "").strip()
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
 ADDRESS = os.environ.get("ADDRESS") or "Санкт-Петербург, Новочеркасский проспект, 40"
 PHONE = os.environ.get("PHONE") or "+7 (966) 859-03-61"
@@ -101,7 +101,7 @@ def telegram_update():
     chat_id = msg.get("chat", {}).get("id")
     if chat_id and msg.get("text", "").startswith("/start") and BOT_TOKEN:
         try:
-            tg("sendMessage", chat_id=chat_id, text="Здравствуйте! Оформить заказ можно на сайте.")
+            tg("sendMessage", chat_id=chat_id, text=f"Здравствуйте! Бот подключён. Ваш личный chat ID: {chat_id}\nУкажите этот ID в переменной CHAT_ID на Render.")
         except requests.RequestException as exc:
             log.error("Ответ на /start не отправлен: %s", exc)
     return "ok"
@@ -170,9 +170,9 @@ def order():
         order_id = str(_counter)
     text = card(order_id, mode, address, name, phone, comment, lines, total)
 
-    if BOT_TOKEN and KITCHEN_CHAT_ID:
+    if BOT_TOKEN and CHAT_ID:
         try:
-            r = tg("sendMessage", chat_id=KITCHEN_CHAT_ID, text=text, parse_mode="HTML")
+            r = tg("sendMessage", chat_id=CHAT_ID, text=text, parse_mode="HTML")
         except requests.RequestException as exc:
             log.error("Telegram недоступен: %s", exc)
             return jsonify(ok=False, error="Не удалось отправить заказ. Позвоните нам."), 502
@@ -180,7 +180,7 @@ def order():
             log.error("Telegram отклонил заказ %s: %s", order_id, r.text)
             return jsonify(ok=False, error="Не удалось отправить заказ. Позвоните нам."), 502
     else:
-        log.warning("BOT_TOKEN или KITCHEN_CHAT_ID не задан: заказ %s не отправлен", order_id)
+        log.warning("BOT_TOKEN или CHAT_ID не задан: заказ %s не отправлен", order_id)
     return jsonify(ok=True, id=order_id, total=total)
 
 
